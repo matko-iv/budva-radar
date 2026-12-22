@@ -1,0 +1,15 @@
+# CPU environment of .github/workflows/nowcast.yml (Linux, Python 3.13).
+# requirements-nowcast-nodeps.txt is installed after this file.
+boto3==1.43.36
+h5py==3.14.0
+huggingface_hub==1.21.0
+numpy==2.5.0
+opencv-python-headless==4.13.0.92
+pillow==12.2.0
+protobuf==7.35.1
+pysteps==1.21.1
+requests==2.34.2
+scipy==1.18.0
+# tensorflow_hub 0.16.1 imports pkg_resources, which setuptools 81 removed.
+setuptools==80.10.2
+tensorflow-cpu==2.21.0

@@ -2,8 +2,8 @@
 the DHMZ Uljenje radar (NOD:hrulj), replacing colour-classified PNG pixels with
 the radar's actual dBZ measurements.
 
-Access is anonymous (rate-limited) via the CloudFerro S3 bucket behind the
-MeteoGate gateway; verified live 2026-06-11. hrulj publishes a full polar
+Access is anonymous (rate-limited) via the EUMETSAT S3 bucket behind the
+MeteoGate gateway; moved here in December 2026. hrulj publishes a full polar
 volume every 5 minutes (~4 min latency): 9 elevations, 400 m gates, with
 DBZH + RHOHV + TH + VRADH + ZDR.
 
@@ -30,7 +30,7 @@ ORD_FRAMES_DIR = BASE_DIR / "data" / "frames" / "ord"
 # newest KEEP_FRAMES volumes, which would silently delete an archived case.
 ORD_ARCHIVE_DIR = BASE_DIR / "data" / "ord_archive"
 
-S3_BASE = "https://s3.waw3-1.cloudferro.com/openradar-24h"
+S3_BASE = "https://s3.r1.cloud.eumetsat.int/openradar-24h"
 NODE_PREFIX = "{date}/HR/hrulj/PVOL/"
 
 # RHOHV (co-polar correlation) below this is non-meteorological echo (clutter,

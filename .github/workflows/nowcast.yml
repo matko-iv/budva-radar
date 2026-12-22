@@ -1,0 +1,88 @@
+name: Radar nowcast
+
+# One SKALA/DGMR nowcast for Budva on the runner's CPU. It publishes to R2 when the
+# R2_* secrets exist. Without them it only reports the run time and the data age.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: radar-nowcast
+  cancel-in-progress: false
+
+env:
+  # The DGMR plugin has this revision of lofaleu/DGMR hard-coded.
+  DGMR_REVISION: e8aebca9e2c64cf072a69bc3de8400eae417b6d4
+
+jobs:
+  nowcast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Root files and radar/ only: docs/ and data/ hold 350 MB of images.
+          sparse-checkout: radar
+          persist-credentials: false
+
+      - id: python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+
+      - id: venv
+        uses: actions/cache@v6
+        with:
+          path: .venv
+          key: nowcast-venv-${{ runner.os }}-${{ steps.python.outputs.python-version }}-${{ hashFiles('requirements-nowcast*.txt') }}
+
+      - name: Install packages
+        if: steps.venv.outputs.cache-hit != 'true'
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -r requirements-nowcast.txt
+          .venv/bin/pip install --no-deps -r requirements-nowcast-nodeps.txt
+
+      - id: weights
+        uses: actions/cache@v6
+        with:
+          path: ~/.pysteps/pystepscache
+          key: dgmr-256x256-${{ env.DGMR_REVISION }}
+
+      - name: Download DGMR weights
+        if: steps.weights.outputs.cache-hit != 'true'
+        env:
+          HF_HUB_DISABLE_SYMLINKS: '1'
+        run: |
+          .venv/bin/python - <<'PY'
+          import os
+          from huggingface_hub import snapshot_download
+          snapshot_download("lofaleu/DGMR", revision=os.environ["DGMR_REVISION"],
+                            allow_patterns=["tfhub_snapshots/256x256/*"],
+                            cache_dir=os.path.expanduser("~/.pysteps/pystepscache"))
+          PY
+
+      - name: Fetch radar volumes
+        run: |
+          .venv/bin/python fetch_ord.py --last 30m --dest data/frames/ord
+          n=$(find data/frames/ord -name '*.h5' | wc -l)
+          [ "$n" -ge 4 ] || { echo "::error::Only $n radar volumes in the last 30 minutes, DGMR needs 4"; exit 1; }
+
+      - name: Run nowcast
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: .venv/bin/python compare_nowcast.py --h5 data/frames/ord --no-push
+
+      # compare_nowcast.py exits 0 without DGMR, but then writes no status file.
+      - name: Report data age
+        run: |
+          .venv/bin/python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, time
+          s = json.load(open("docs/nowcast_status.json", encoding="utf-8"))
+          age = time.time() / 60 - s["base_epoch_ms"] / 60000
+          print(f"Verdict {s['verdict']['state']}, radar {s['base_time']}, {age:.1f} min old at the end")
+          PY
