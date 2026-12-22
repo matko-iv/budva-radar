@@ -22,6 +22,14 @@ DGMR_TILE = 256               # fixed input/output spatial size
 DGMR_LEADS = 18               # fixed number of output frames (90 min @ 5 min)
 DGMR_TIMESTEP_MIN = 5.0
 
+# DGMR is random: each sample is one possible future. The live nowcast draws
+# N_SAMPLES and says rain only when MIN_VOTES of them rain at Budva. Replayed on
+# 442 radar volumes (rain within 60 min), 5 of 8 cut the false alarms at Budva from
+# 21 to 12 against a single sample, with 29 misses in both. Averaging did not help.
+N_SAMPLES = 8
+MIN_VOTES = 5
+RAIN_MMH = 0.2                # same limit as the verdict in compare_nowcast.py
+
 
 def _dgmr_cache_dir():
     """Where the plugin caches its weights (matches dgmr_module_plugin.dgmr)."""
@@ -124,13 +132,29 @@ def center_tile(field, cx, cy, size=DGMR_TILE):
     return out, (c, c)
 
 
+def vote(samples, min_votes=MIN_VOTES):
+    """Pick the forecast to show from (samples, leads, 256, 256) mm/h.
+
+    A sample votes for rain when Budva reaches RAIN_MMH at any lead. The result
+    is one whole sample from the winning side, the middle one by rain total at
+    Budva, so the map and the verdict agree. Returns (field, rain votes)."""
+    c = DGMR_TILE // 2
+    point = np.round(samples[:, :, c, c], 2)          # the verdict rounds the same way
+    rain = (point >= RAIN_MMH).any(axis=1)
+    votes = int(rain.sum())
+    side = np.flatnonzero(rain == (votes >= min_votes))
+    order = side[np.argsort(point[side].sum(axis=1), kind="stable")]
+    return samples[order[len(order) // 2]], votes
+
+
 def forecast(R_stack, info, n_leadtimes, *, timestep_min=DGMR_TIMESTEP_MIN,
              num_samples=1, _forecast_fn=None):
     """Run DGMR on the last 4 frames of a 1 km mm/h rain-rate stack.
 
     Returns (fc, meta) where fc is (n_leadtimes, 256, 256) mm/h on a Budva-centred
     256x256 / 1 km tile (Budva at pixel (128,128)), or (None, {"reason": ...}) when
-    DGMR is unavailable or the input is unusable.
+    DGMR is unavailable or the input is unusable. With num_samples > 1 the samples
+    vote (see vote()) and meta has the rain votes.
 
     `_forecast_fn` is an injection seam for tests (a stub standing in for the real
     plugin); production passes None and the real plugin is imported.
@@ -161,13 +185,17 @@ def forecast(R_stack, info, n_leadtimes, *, timestep_min=DGMR_TIMESTEP_MIN,
         return None, {"reason": f"DGMR forecast failed ({type(e).__name__}: {e})"}
     out = np.asarray(out, dtype="float64")
     out = np.squeeze(out)                            # -> (18,256,256) (drops sample/chan)
-    if out.ndim == 4:                               # (samples,18,256,256) -> mean over samples
-        out = out.mean(axis=0)
+    native_leads = int(out.shape[-3]) if out.ndim >= 3 else 0
+    votes = {}
+    if out.ndim == 4:                               # (samples,18,256,256) -> one by vote
+        shown = np.clip(np.nan_to_num(out[:, :n_leadtimes], nan=0.0), 0.0, None)
+        out, n_rain = vote(shown)
+        votes = {"votes": n_rain, "samples": int(shown.shape[0])}
     if out.ndim != 3:
         return None, {"reason": f"DGMR returned unexpected shape {out.shape}"}
     n = min(n_leadtimes, out.shape[0])
     fc = np.clip(np.nan_to_num(out[:n], nan=0.0), 0.0, None)
-    meta = {"method": "dgmr", "native_leads": int(out.shape[0]),
+    meta = {"method": "dgmr", "native_leads": native_leads, **votes,
             "tile": DGMR_TILE, "km_per_px": DGMR_KM_PER_PX,
             "budva_tile_xy": [DGMR_TILE // 2, DGMR_TILE // 2]}
     return fc, meta

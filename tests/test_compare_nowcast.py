@@ -136,6 +136,70 @@ def test_dgmr_plumbing_with_mock_model():
     assert meta["native_leads"] == 18 and meta["budva_tile_xy"] == [128, 128]
 
 
+# --- voting over DGMR samples -------------------------------------------------
+STACK = np.zeros((4, 200, 200))
+INFO = {"km_per_px": 1.0, "budva_crop_xy": (100, 100)}
+
+
+def _samples(rates, lead=5):
+    """Mock DGMR: sample j rains rates[j] mm/h at Budva at one lead (1-based)."""
+    def fn(inp, num_samples=1):
+        out = np.zeros((num_samples, 18, 256, 256, 1), dtype="float32")
+        for j in range(num_samples):
+            out[j, lead - 1, 128, 128, 0] = rates[j]
+        return out
+    return fn
+
+
+def test_dgmr_vote_rain_when_5_of_8_samples_rain():
+    fc, meta = dg.forecast(STACK, INFO, 16, num_samples=8,
+                           _forecast_fn=_samples([1, 0, 2, 3, 0, 4, 5, 0]))
+    assert meta["votes"] == 5 and meta["samples"] == 8
+    assert fc.shape == (16, 256, 256)
+    assert fc[4, 128, 128] == 3.0                    # the middle rainy sample, not a blend
+
+
+def test_dgmr_vote_dry_when_4_of_8_samples_rain():
+    fc, meta = dg.forecast(STACK, INFO, 16, num_samples=8,
+                           _forecast_fn=_samples([9, 9, 9, 9, 0, 0, 0, 0]))
+    assert meta["votes"] == 4 and fc[:, 128, 128].max() == 0.0
+
+
+def test_dgmr_vote_ignores_rain_after_the_shown_leads():
+    fc, meta = dg.forecast(STACK, INFO, 16, num_samples=8,
+                           _forecast_fn=_samples([2] * 8, lead=17))
+    assert meta["votes"] == 0 and fc[:, 128, 128].max() == 0.0
+
+
+def test_dgmr_vote_rounds_like_the_verdict():
+    # the verdict rounds to 2 decimals, so 0.196 mm/h reads as 0.2 = rain
+    _, meta = dg.forecast(STACK, INFO, 16, num_samples=8,
+                          _forecast_fn=_samples([0.196] * 5 + [0.19] * 3))
+    assert meta["votes"] == 5
+
+
+def _live_state(rates):
+    """Verdict state of the live script with the model mocked, no files written."""
+    keep = dg.unavailable_reason, dg._import_forecast, cn._render_frames, cn._map_meta, cn._from_h5
+    dg.unavailable_reason = lambda: None
+    dg._import_forecast = lambda: _samples(rates)
+    cn._render_frames = lambda *a: []
+    cn._map_meta = lambda *a: {}
+    tile_info = dict(INFO, budva_crop_xy=(128, 128), budva_full_xy=(128, 128), scenario="mixed")
+    cal = ordmod.GridCal(config.LOCATION["lat"], config.LOCATION["lon"], 128, 1.0)
+    cn._from_h5 = lambda paths: (np.zeros((4, 256, 256)), tile_info, cal, 5.0)
+    try:
+        return cn.nowcast_status(cn.build("ord-h5", []))["verdict"]["state"]
+    finally:
+        (dg.unavailable_reason, dg._import_forecast, cn._render_frames,
+         cn._map_meta, cn._from_h5) = keep
+
+
+def test_live_verdict_needs_5_of_8_samples():
+    assert _live_state([2] * 5 + [0] * 3) == "RAIN_SOON"
+    assert _live_state([2] * 4 + [0] * 4) == "NO_RAIN"
+
+
 # --- _hourly_mm bucketing ------------------------------------------------------
 def _base_ms(y, mo, d, h, mi):
     return int(datetime.datetime(y, mo, d, h, mi, tzinfo=datetime.timezone.utc).timestamp() * 1000)

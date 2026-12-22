@@ -227,7 +227,11 @@ def build(mode, paths=None):
 
     # DGMR is the only forecast model here; the Lucas-Kanade velocity is still
     # computed but only as the observed storm-motion vector in the product.
-    dgmr_fc, dmeta = dg.forecast(R_stack, info, N_LEAD, timestep_min=dt)
+    dgmr_fc, dmeta = dg.forecast(R_stack, info, N_LEAD, timestep_min=dt,
+                                 num_samples=dg.N_SAMPLES)
+    if "votes" in dmeta:
+        print(f"DGMR vote: {dmeta['votes']} of {dmeta['samples']} samples bring rain "
+              f"to Budva ({dg.MIN_VOTES} needed)")
     dgmr_entry = {"key": "dgmr", "label": "DGMR (DeepMind)", "role": "headline"}
     if dgmr_fc is not None:
         prod = pn.nowcast_product(R_stack, info, "ord", n_leadtimes=dgmr_fc.shape[0],
